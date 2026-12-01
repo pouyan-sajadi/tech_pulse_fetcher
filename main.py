@@ -98,7 +98,7 @@ def run_pulse(diagnostics):
                 processed_data['product_hunt_leaderboard'] = leaderboard
             processed_data['product_hunt_tag_connections'] = processor.process_product_hunt_for_sankey(launches)
         if fetched_data.get('predictions'):
-            processed_data['manifold_predictions_bubble_plot'] = processor.process_manifold_predictions_for_bubble_plot(fetched_data['predictions'])
+            processed_data['prediction_markets'] = fetched_data['predictions']
 
     stories = processed_data.get("news_word_cloud", {}).get("hot_topics", [])
     research_script = os.getenv("LAST30DAYS_SCRIPT")

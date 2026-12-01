@@ -9,7 +9,7 @@ Tech Pulse Dashboard aggregates data from multiple sources to provide a comprehe
 - **GitHub Trending**: What developers are building
 - **Product Hunt**: What's launching and gaining traction
 - **Tech News**: What's making headlines
-- **Prediction Markets**: Where the industry is heading
+- **Prediction Markets**: How market-implied probabilities are moving on Polymarket
 
 Instead of checking multiple sources daily, get everything in one intelligent, visual dashboard that connects the dots across the tech landscape.
 
@@ -109,6 +109,10 @@ If the run list has no entry for the day, check the schedule and the date of the
 Each run reads the current Pacific day's official Product Hunt MCP leaderboard and the existing vote-ordered GraphQL feed concurrently. The chart receives the ranked MCP launches with a title, launch link, tagline and at least one named category. One usable launch is enough. When none qualify or the read fails, the collector tries the GraphQL results, then the RSS feed. The collector allows each provider 15 seconds. Only the selected batch goes through chart generation.
 
 Search the workflow log for `product_hunt_comparison` to see which feed supplied the chart, source counts, timings and failure reasons. When both feeds succeed, the event lists launch slugs in rank order and their overlap. GraphQL keeps its existing vote ordering and implicit time window. The MCP leaderboard uses Product Hunt's rank for that Pacific day, and that rank can change during the day. Compare the unique launches and their categories on the dashboard when judging the trial. [Product Hunt MCP](https://www.producthunt.com/mcp/install)
+
+### Prediction markets
+
+The dashboard reads open Polymarket movers in technology, science, and crypto from the keyless PredictionScan MCP. It publishes up to ten contracts with their market-implied probability, 24-hour change in percentage points, and 24-hour trading volume in USD. The collector limits repeats from the same event within each category and caps crypto at three contracts. The job log records usable counts by category and provider failures. A missing category or unavailable feed leaves the rest of the snapshot publishable. [PredictionScan MCP](https://github.com/JordanKarst/predictionscan-mcp)
 
 ### Automated Workflow
 

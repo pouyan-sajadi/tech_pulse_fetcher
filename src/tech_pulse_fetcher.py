@@ -4,6 +4,7 @@ import feedparser
 from datetime import datetime
 from bs4 import BeautifulSoup
 import asyncio
+from src.prediction_scan import collect_prediction_markets
 from src.product_hunt import collect_product_hunt, fetch_rss
 from typing import List, Dict, Optional
 import time
@@ -121,53 +122,13 @@ class TechPulseFetcher:
         logging.info(f"Fetched {len(all_articles)} articles from RSS feeds")
         return all_articles
 
-    def fetch_manifold_predictions(self, limit: int = 10) -> List[Dict]:
-        logging.info("Fetching Manifold Markets predictions...")
-        try:
-            response = requests.get("https://api.manifold.markets/v0/markets", params={'limit': 200, 'sort': 'last-bet-time'})
-            if response.status_code == 200:
-                markets = response.json()
-                tech_markets = []
-                tech_keywords = ['ai', 'gpt', 'openai', 'google', 'apple', 'meta', 'tech', 'programming', 'software', 'startup', 'crypto', 'llm', 'agi', 'microsoft', 'amazon', 'tesla', 'nvidia', 'chatgpt', 'anthropic', 'claude', 'gemini', 'bard', 'twitter', 'x.com', 'spacex', 'neuralink', 'github', 'bitcoin', 'ethereum', 'blockchain', 'quantum', 'data', 'machine learning', 'neural', 'algorithm', 'compute']
-                from datetime import datetime, timedelta
-                seven_days_ago_ms = int((datetime.now() - timedelta(days=7)).timestamp() * 1000)
-                for market in markets:
-                    if market.get('outcomeType') != 'BINARY' or market.get('isResolved', False):
-                        continue
-                    pool = market.get('pool', {})
-                    if isinstance(pool, dict):
-                        total_pool = pool.get('NO', 0) + pool.get('YES', 0)
-                    else:
-                        continue
-                    if total_pool <= 1000 or market.get('lastBetTime', 0) < seven_days_ago_ms:
-                        continue
-                    if not any(keyword in market.get('question', '').lower() for keyword in tech_keywords):
-                        continue
-                    tech_markets.append({
-                        'source': 'Manifold Markets',
-                        'title': market.get('question', ''),
-                        'url': market.get('url', ''),
-                        'probability_raw': market.get('probability', 0),
-                        'volume': market.get('volume', 0),
-                        'fetched_at': datetime.now().isoformat()
-                    })
-                tech_markets.sort(key=lambda x: x.get('volume', 0), reverse=True)
-                logging.info(f"Fetched {len(tech_markets[:limit])} prediction markets from Manifold")
-                return tech_markets[:limit]
-            else:
-                logging.error(f"Failed to fetch from Manifold: {response.status_code}")
-                return []
-        except Exception as e:
-            logging.error(f"Error fetching Manifold markets: {str(e)}")
-            return []
-
     def fetch_all(self) -> Dict[str, List[Dict]]:
         logging.info("Starting Tech Pulse data collection...")
         results = {
             'product_hunt': self.fetch_product_hunt(),
             'github_trending': self.fetch_github_trending(),
             'rss_articles': self.fetch_rss_feeds(),
-            'predictions': self.fetch_manifold_predictions()
+            'predictions': asyncio.run(collect_prediction_markets())
         }
         total_items = sum(len(v) for v in results.values())
         logging.info(f"Collection complete! Total items: {total_items}")
