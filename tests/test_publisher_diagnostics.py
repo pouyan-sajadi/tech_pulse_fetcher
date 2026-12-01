@@ -70,6 +70,20 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         create_client.assert_not_called()
         self.assertIn('| publish | failed | MissingPublishConfiguration |', self.summary.read_text())
 
+    def test_prediction_scan_contracts_reach_snapshot_without_llm_processing(self):
+        markets = [{
+            "question": "Will the new chip ship this year?", "outcome": "This year", "probability": 0.42,
+            "change_24h_points": -5.5, "volume_24h_usd": 12000, "category": "Technology (General)",
+            "url": "https://predictionscan.org/market/chip-ships-this-year",
+        }]
+        publisher.TechPulseFetcher.return_value.fetch_all.return_value = {"predictions": markets}
+
+        with patch.object(publisher, "save_data_to_supabase", return_value="2026-12-01T15:00:00Z") as save:
+            publisher.main()
+
+        self.assertEqual(publisher.DataProcessor.return_value.mock_calls, [])
+        save.assert_called_once_with({"prediction_markets": markets})
+
     def test_missing_inserted_snapshot_fails_workflow(self):
         with (
             patch.object(publisher, "SUPABASE_URL", "https://example.invalid"),
