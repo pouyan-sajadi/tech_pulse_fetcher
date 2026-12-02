@@ -9,12 +9,15 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from openai import APITimeoutError
+
 from src.llm_client import InvalidLLMResponse, llm_client
 from src.market_diagnostics import MarketDiagnostics
 
 
 RESEARCH_SOURCES = ("hackernews", "reddit")
 HORIZONS = ("near", "long", "counter")
+DRAFT_TIMEOUTS = (60, 120)
 
 ASSIGNMENT_PROMPT = """You are HeySignal's market editor. Select at most one of today's supplied tech
 stories. Choose a concrete new development with consequences for buyers, competition, distribution,
@@ -321,12 +324,15 @@ def generate_market_deep_dive(stories, recent_briefs, script_path, rss_articles,
 
     brief_input = {"story": candidates[story_id - 1], "question": question, "evidence": evidence}
     prompt = BRIEF_PROMPT
-    for attempt in (1, 2):
+    for attempt, timeout in enumerate(DRAFT_TIMEOUTS, start=1):
         draft = None
-        with diagnostics.stage("draft", attempt=attempt) as event:
+        with diagnostics.stage("draft", attempt=attempt, timeout_seconds=timeout) as event:
             try:
-                draft = llm_client.chat_json(prompt, json.dumps(brief_input), timeout=40)
+                draft = llm_client.chat_json(prompt, json.dumps(brief_input), timeout=timeout)
                 brief = normalize_brief(draft, evidence)
+            except APITimeoutError as exc:
+                event.update(outcome="failed", reason="draft_timeout", error_type=type(exc).__name__)
+                continue
             except (BriefValidationError, InvalidLLMResponse) as exc:
                 failure = str(exc)
                 event.update(outcome="rejected", reason="draft_validation", validation_errors=failure.split(" | "))

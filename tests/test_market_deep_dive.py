@@ -4,6 +4,9 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
+from httpx import Request
+from openai import APITimeoutError
+
 from src.llm_client import InvalidLLMResponse, LLMClient
 from src.market_deep_dive import BriefValidationError, generate_market_deep_dive, normalize_brief
 from src.market_diagnostics import MarketDiagnostics
@@ -79,6 +82,7 @@ class DraftRepairTests(unittest.TestCase):
         self.chat.side_effect = [ASSIGNMENT, valid_draft()]
         brief = self.generate()
         self.assertEqual(self.chat.call_count, 2)
+        self.assertEqual(self.chat.call_args.kwargs["timeout"], 60)
         self.assertNotIn("[s1]", brief["summary"])
         self.assertEqual([source["id"] for source in brief["sources"]], ["s1", "s2"])
         self.assertEqual([point["horizon"] for point in brief["outlook"]], ["near", "long", "counter"])
@@ -91,7 +95,7 @@ class DraftRepairTests(unittest.TestCase):
         with self.assertLogs(level="INFO") as logs:
             self.assertIsNotNone(self.generate())
         self.research.assert_called_once()
-        self.assertEqual(self.chat.call_count, 3)
+        self.assertEqual([call.kwargs["timeout"] for call in self.chat.call_args_list], [35, 60, 120])
         first = json.loads(self.chat.call_args_list[1].args[1])
         repair = json.loads(self.chat.call_args_list[2].args[1])
         self.assertEqual(repair["evidence"], first["evidence"])
@@ -101,6 +105,40 @@ class DraftRepairTests(unittest.TestCase):
             self.assertIn(reason, "\n".join(logs.output))
         self.assertIn('"stage": "draft", "outcome": "ok"', logs.output[-1])
         self.assertIn('"attempt": 2', logs.output[-1])
+
+    def test_timeout_retries_same_draft_request_with_longer_limit(self):
+        timeout = APITimeoutError(Request("POST", "https://example.org"))
+        self.chat.side_effect = [ASSIGNMENT, timeout, valid_draft()]
+        diagnostics = MarketDiagnostics()
+        with self.assertLogs(level="WARNING"):
+            brief = generate_market_deep_dive(STORIES, [], Path(__file__), [], diagnostics=diagnostics)
+
+        self.assertIsNotNone(brief)
+        self.research.assert_called_once()
+        self.assertEqual([call.kwargs["timeout"] for call in self.chat.call_args_list], [35, 60, 120])
+        first, retry = self.chat.call_args_list[1:]
+        self.assertEqual(first.args, retry.args)
+        failed, succeeded = diagnostics.events[-2:]
+        self.assertEqual(failed["reason"], "draft_timeout")
+        self.assertEqual(failed["error_type"], "APITimeoutError")
+        self.assertEqual(failed["attempt"], 1)
+        self.assertEqual(succeeded["outcome"], "ok")
+        self.assertEqual(succeeded["attempt"], 2)
+
+    def test_retry_timeout_omits_deep_dive(self):
+        timeout = APITimeoutError(Request("POST", "https://example.org"))
+        for first in (timeout, {"skip": True}):
+            with self.subTest(first=first):
+                self.chat.reset_mock()
+                self.chat.side_effect = [ASSIGNMENT, first, timeout]
+                diagnostics = MarketDiagnostics()
+                with self.assertLogs(level="WARNING"):
+                    brief = generate_market_deep_dive(STORIES, [], Path(__file__), [], diagnostics=diagnostics)
+
+                self.assertIsNone(brief)
+                self.assertEqual([call.kwargs["timeout"] for call in self.chat.call_args_list], [35, 60, 120])
+                self.assertEqual(diagnostics.events[-1]["reason"], "draft_timeout")
+                self.assertEqual(diagnostics.events[-1]["attempt"], 2)
 
     def test_invalid_json_gets_one_repair(self):
         client = LLMClient()
