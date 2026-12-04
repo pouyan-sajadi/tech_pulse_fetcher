@@ -2,6 +2,7 @@ import logging
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from src.tech_pulse_fetcher import TechPulseFetcher
 from src.data_processor import DataProcessor
 from src.market_deep_dive import generate_market_deep_dive
@@ -19,6 +20,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 # Supabase configuration
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+PULSE_TIMEZONE = ZoneInfo("America/Toronto")
 
 def recent_market_briefs():
     if not SUPABASE_URL or not SUPABASE_KEY:
@@ -68,6 +70,24 @@ class MissingPublishConfiguration(RuntimeError):
 
 class UnconfirmedSnapshotInsert(RuntimeError):
     """Supabase did not return the inserted snapshot."""
+
+
+def scheduled_skip_reason(now: datetime) -> str | None:
+    daily_start = now.replace(hour=9, minute=30, second=0, microsecond=0)
+    if now < daily_start:
+        return "before_daily_window"
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise MissingPublishConfiguration("Set SUPABASE_URL and SUPABASE_KEY to publish the snapshot.")
+
+    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+    response = (
+        supabase.table("tech_pulses")
+        .select("created_at")
+        .gte("created_at", daily_start.isoformat())
+        .limit(1)
+        .execute()
+    )
+    return "snapshot_already_published" if response.data else None
 
 
 def save_data_to_supabase(data: dict):
@@ -147,9 +167,15 @@ def run_pulse(diagnostics):
 
 def main():
     diagnostics = MarketDiagnostics()
-    diagnostics.record("workflow", "started", trigger=os.getenv("GITHUB_EVENT_NAME") or "local")
+    trigger = os.getenv("GITHUB_EVENT_NAME") or "local"
+    diagnostics.record("workflow", "started", trigger=trigger)
     try:
         with diagnostics.stage("workflow") as event:
+            if trigger == "schedule":
+                reason = scheduled_skip_reason(datetime.now(PULSE_TIMEZONE))
+                if reason:
+                    event.update(outcome="skipped", reason=reason)
+                    return
             run_pulse(diagnostics)
             event.update(outcome="completed")
     except Exception:

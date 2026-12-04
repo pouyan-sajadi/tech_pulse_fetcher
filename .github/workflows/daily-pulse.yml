@@ -5,8 +5,15 @@ on:
   schedule:
     - cron: '30 9 * * *'
       timezone: 'America/Toronto'
+    # Recover if the morning run is missed or fails to publish.
+    - cron: '45 10 * * *'
+      timezone: 'America/Toronto'
   # Allows to run this workflow manually from the Actions tab
   workflow_dispatch:
+
+concurrency:
+  group: daily-tech-pulse
+  cancel-in-progress: false
 
 jobs:
   run-pulse-monitor:
