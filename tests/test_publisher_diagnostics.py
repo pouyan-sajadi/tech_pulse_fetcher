@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -98,3 +99,40 @@ class PublisherDiagnosticsTests(unittest.TestCase):
 
         insert.return_value.execute.assert_called_once_with()
         self.assertIn('| publish | failed | UnconfirmedSnapshotInsert |', self.summary.read_text())
+
+    def test_scheduled_runs_check_for_a_snapshot_after_930_toronto_time(self):
+        for month, offset in ((1, "-05:00"), (7, "-04:00")):
+            with (
+                self.subTest(month=month),
+                patch.object(publisher, "SUPABASE_URL", "https://example.invalid"),
+                patch.object(publisher, "SUPABASE_KEY", "offline-test"),
+                patch.object(publisher, "create_client") as create_client,
+            ):
+                now = datetime(2026, month, 4, 10, 45, tzinfo=publisher.PULSE_TIMEZONE)
+                query = create_client.return_value.table.return_value.select.return_value
+                response = query.gte.return_value.limit.return_value.execute.return_value
+                response.data = []
+                self.assertIsNone(publisher.scheduled_skip_reason(now))
+                query.gte.assert_called_once_with("created_at", f"2026-{month:02d}-04T09:30:00{offset}")
+                response.data = [{"created_at": now.isoformat()}]
+                self.assertEqual(publisher.scheduled_skip_reason(now), "snapshot_already_published")
+
+    def test_early_scheduled_run_skips_before_calling_supabase(self):
+        now = datetime(2026, 12, 4, 9, 29, tzinfo=publisher.PULSE_TIMEZONE)
+        with patch.object(publisher, "create_client") as create_client:
+            self.assertEqual(publisher.scheduled_skip_reason(now), "before_daily_window")
+            create_client.assert_not_called()
+
+    def test_scheduled_skip_is_logged_and_manual_run_still_publishes(self):
+        with (
+            patch.object(publisher, "scheduled_skip_reason", return_value="snapshot_already_published") as check,
+            patch.object(publisher, "run_pulse") as run,
+            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
+        ):
+            publisher.main()
+            run.assert_not_called()
+            self.assertIn("| workflow | skipped | snapshot_already_published |", self.summary.read_text())
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            publisher.main()
+            run.assert_called_once()
+            check.assert_called_once()
