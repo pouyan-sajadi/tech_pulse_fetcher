@@ -98,7 +98,7 @@ The dashboard reads open Polymarket movers in technology, science, and crypto fr
 
 ### Automated Workflow
 
-The [daily workflow](.github/workflows/daily-pulse.yml) is scheduled for 9:30 a.m. Toronto time every day, including weekends. A 10:45 a.m. catch-up attempts publication if no snapshot has been published since 9:30 a.m. Scheduled runs skip collection and generation once a snapshot exists in that window. Both times follow Toronto’s daylight saving time. GitHub can delay scheduled starts. Use **Run workflow** in GitHub Actions to publish manually.
+The [daily workflow](.github/workflows/daily-pulse.yml) targets 9:30 a.m. Toronto time every day, including weekends, and follows Toronto’s daylight saving time. GitHub can delay scheduled starts. Whenever a run starts, it attempts to generate the Market Deep Dive and publish a dashboard snapshot using the available data. Use **Run workflow** in GitHub Actions to publish manually.
 
 For the automated workflow to function, you must configure the following secrets in your GitHub repository's settings (**Settings > Secrets and variables > Actions**):
 

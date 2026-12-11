@@ -1,12 +1,9 @@
 name: Run Daily Tech Pulse Monitor
 
 on:
-  # Runs every day at 9:30 a.m. Toronto time.
+  # Target one run per day at 9:30 a.m. Toronto time.
   schedule:
     - cron: '30 9 * * *'
-      timezone: 'America/Toronto'
-    # Recover if the morning run is missed or fails to publish.
-    - cron: '45 10 * * *'
       timezone: 'America/Toronto'
   # Allows to run this workflow manually from the Actions tab
   workflow_dispatch:
