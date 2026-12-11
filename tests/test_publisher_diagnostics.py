@@ -100,39 +100,26 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         insert.return_value.execute.assert_called_once_with()
         self.assertIn('| publish | failed | UnconfirmedSnapshotInsert |', self.summary.read_text())
 
-    def test_scheduled_runs_check_for_a_snapshot_after_930_toronto_time(self):
-        for month, offset in ((1, "-05:00"), (7, "-04:00")):
-            with (
-                self.subTest(month=month),
-                patch.object(publisher, "SUPABASE_URL", "https://example.invalid"),
-                patch.object(publisher, "SUPABASE_KEY", "offline-test"),
-                patch.object(publisher, "create_client") as create_client,
-            ):
-                now = datetime(2026, month, 4, 10, 45, tzinfo=publisher.PULSE_TIMEZONE)
-                query = create_client.return_value.table.return_value.select.return_value
-                response = query.gte.return_value.limit.return_value.execute.return_value
-                response.data = []
-                self.assertIsNone(publisher.scheduled_skip_reason(now))
-                query.gte.assert_called_once_with("created_at", f"2026-{month:02d}-04T09:30:00{offset}")
-                response.data = [{"created_at": now.isoformat()}]
-                self.assertEqual(publisher.scheduled_skip_reason(now), "snapshot_already_published")
-
-    def test_early_scheduled_run_skips_before_calling_supabase(self):
-        now = datetime(2026, 12, 4, 9, 29, tzinfo=publisher.PULSE_TIMEZONE)
-        with patch.object(publisher, "create_client") as create_client:
-            self.assertEqual(publisher.scheduled_skip_reason(now), "before_daily_window")
-            create_client.assert_not_called()
-
-    def test_scheduled_skip_is_logged_and_manual_run_still_publishes(self):
+    def test_overnight_scheduled_run_generates_deep_dive_and_publishes(self):
+        overnight = datetime.fromisoformat("2026-12-11T02:15:00-05:00")
+        deep_dive = {"headline": "Example market story"}
         with (
-            patch.object(publisher, "scheduled_skip_reason", return_value="snapshot_already_published") as check,
-            patch.object(publisher, "run_pulse") as run,
-            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}),
+            patch.object(publisher, "datetime") as clock,
+            patch.object(publisher, "recent_market_briefs", return_value=[]),
+            patch.object(publisher, "generate_market_deep_dive", return_value=deep_dive) as generate,
+            patch.object(publisher, "save_data_to_supabase", return_value=overnight.isoformat()) as save,
+            patch.dict(os.environ, {
+                "GITHUB_EVENT_NAME": "schedule",
+                "LAST30DAYS_SCRIPT": "/test/last30days.py",
+                "LAST30DAYS_CHECKOUT_OUTCOME": "success",
+            }),
         ):
+            clock.now.return_value = overnight
             publisher.main()
-            run.assert_not_called()
-            self.assertIn("| workflow | skipped | snapshot_already_published |", self.summary.read_text())
-            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
-            publisher.main()
-            run.assert_called_once()
-            check.assert_called_once()
+
+        generate.assert_called_once()
+        save.assert_called_once_with({
+            "news_word_cloud": {"hot_topics": [{"topic": "Example"}]},
+            "market_deep_dive": deep_dive,
+        })
+        self.assertIn("| publish | published |", self.summary.read_text())
