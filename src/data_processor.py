@@ -108,80 +108,13 @@ class DataProcessor:
         logging.info("Successfully processed GitHub trending data.")
         return chart_data
     def process_rss_feeds_for_wordcloud(self, rss_data):
-        """
-        Processes RSS feed data by making two distinct LLM calls:
-        1. To generate keywords for a word cloud, including a contextual description for each.
-        2. To curate headlines and synthesize report topics across the same RSS coverage.
-        """
-        logging.info("Processing RSS feed data for word cloud and trending news...")
-        
-        # --- Data Preparation ---
-        all_text = " ".join([f"{article.get('title', '')} {article.get('description', '')}" for article in rss_data if article])
-        cleaned_text = re.sub(r'[^a-zA-Z\s]', '', all_text).lower()
-        words = cleaned_text.split()
-        
-        STOP_WORDS = set(["the", "and", "a", "an", "is", "it", "in", "of", "for", "on", "with", "to", "from", "by", "as", "at", "be", "this", "that", "have", "has", "he", "she", "it", "they", "we", "you", "i", "me", "him", "her", "us", "them", "my", "your", "his", "her", "its", "our", "their", "what", "where", "when", "why", "how", "which", "who", "whom", "whose", "am", "are", "was", "were", "been", "being", "do", "does", "did", "done", "doing", "can", "could", "would", "should", "will", "may", "might", "must", "had", "get", "go", "new", "just", "also", "like", "said", "says", "say", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "up", "down", "out", "in", "on", "off", "over", "under", "again", "further", "then", "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not", "only", "own", "same", "so", "than", "too", "very", "s", "t", "can", "will", "just", "don", "should", "now", "d", "ll", "m", "o", "re", "ve", "y", "ain", "aren", "couldn", "didn", "doesn", "hadn", "hasn", "haven", "isn", "ma", "mightn", "mustn", "needn", "shan", "shouldn", "wasn", "weren", "won", "wouldn"])
-        
-        filtered_words = [word for word in words if word not in STOP_WORDS and len(word) > 2]
-        word_counts = Counter(filtered_words)
-        top_words = word_counts.most_common(50)
-        llm_input_words = ", ".join([f"'{word}' (count: {count})" for word, count in top_words])
-
+        """Keep the legacy snapshot field while generating only stories and report themes."""
         if not llm_client.api_key:
             logging.error("LLM_API_KEY not set. Skipping RSS feed processing.")
             return {}
 
         try:
-            # --- LLM Call 1: Generate Keywords with Descriptions for Word Cloud ---
-            logging.info("Sending top words to LLM for keyword extraction and description generation...")
-            
-            word_cloud_system_prompt = {
-                "role": "system",
-                "content": """You are a Tech Analyst creating an interactive word cloud from daily news. Your mission is to select the most significant keywords, score their importance, and write a concise, news-driven justification for each.
-
-**Your Rules:**
-1.  **Select & Score:** Prioritize specific entities (e.g., 'Nvidia', 'Sora', 'RAG') over generic terms ('model', 'data'). Assign a `value` (1-100) based on analytical importance (frequency + specificity + buzz), not just the raw count. Choose 5 to 10 different Words or terms.
-2.  **Justify with `desc`:** This is the critical task. The `desc` field **MUST** justify why the keyword is in the news *today*. It is a one-sentence summary of its relevance in the source articles, not a generic definition.
-
-    *   **Keyword:** `Gemini`
-        *   **BAD (Generic):** "An advanced AI model by Google."
-        *   **GOOD (News-driven):** "Featured in today's news for its 1.5 Pro update and expanded context window."
-
-    *   **Keyword:** `Blackwell`
-        *   **BAD (Generic):** "A new GPU architecture from Nvidia."
-        *   **GOOD (News-driven):** "Dominating headlines as Nvidia's just-announced GPU platform, promising a major leap in AI performance."
-
-**Output Format:**
-Your entire output must be a single, valid JSON object with a `keywords` key. Adhere strictly to this format:
-{
-  "keywords": [
-    {
-      "text": "Blackwell",
-      "value": 95,
-      "desc": "Unveiled at the GTC conference today, with reports highlighting its 5x performance increase over the H100 model."
-    },
-    {
-      "text": "Sora",
-      "value": 88,
-      "desc": "Made headlines as OpenAI announced it is now granting access to a select group of filmmakers for creative projects."
-    }
-  ]
-}"""
-            }
-
-            word_cloud_output = llm_client.chat_json(
-                system_prompt=word_cloud_system_prompt,
-                user_message=f"From the following list of words and their counts, generate the keywords JSON for the word cloud: {llm_input_words}"
-            )
-
-            final_output = {
-                "keywords": word_cloud_output.get("keywords", []),
-                **self._curate_news_brief(rss_data),
-            }
-            
-            logging.info("Successfully processed RSS feed data.")
-            return final_output
-
+            return {"keywords": [], **self._curate_news_brief(rss_data)}
         except Exception as e:
             logging.error(f"Error processing RSS feeds with LLM: {e}")
             return {}

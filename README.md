@@ -9,9 +9,24 @@ This repository runs HeySignal’s scheduled data pipeline. It collects tech cov
 | `github_language_distribution` | Language counts and repository details from GitHub Trending. |
 | `product_hunt_tag_connections` | Product Hunt categories and launch details for the treemap. |
 | `product_hunt_leaderboard` | Available official ranks from the top three Product Hunt launches for the Pacific day. |
-| `news_word_cloud` | Topic prominence scores, up to five headlines with article links, and up to four RSS-backed report topic themes. |
+| `news_word_cloud` | Up to five headlines with article links, and up to four RSS-backed report topic themes. |
 | `prediction_markets` | Polymarket movers from PredictionScan with probability, 24-hour change, and volume. |
+| `market_map` | Dated US inflation, unemployment and Treasury readings, plus optional index and sector ETF price changes. |
 | `market_deep_dive` | One optional market story with linked evidence and a longer-term outlook. |
+
+## Markets and economy
+
+The [market collector](src/market_map.py) runs once per snapshot. [BLS](https://www.bls.gov/developers/api_signature_v2.htm) provides annual CPI inflation from the same month's unadjusted index a year earlier and the seasonally adjusted unemployment rate. The [US Treasury](https://home.treasury.gov/treasury-daily-interest-rate-xml-feed) provides the 10-year yield. These three readings require no API key. Their observation dates are independent of market close dates.
+
+For equities, set `EULERPOOL_API_KEY` in Actions secrets or your local environment **only if your [Eulerpool terms](https://eulerpool.com/financial-data-api/licensing) cover the intended display and snapshot storage**. The free tier covers personal projects with attribution. Confirm public use with the provider before enabling the feed on a public product. The companion dashboard displays the attribution. Without this secret, only the economic readings appear in this panel.
+
+The job requests [three index histories](https://eulerpool.com/developers/api/index/quotes) and [eleven sector ETF histories](https://eulerpool.com/developers/api/etf/quotes), up to 434 calls in a 31-day month on the daily schedule. It sends no requests to SerpApi. The snapshot contains percentage changes and observation dates. It discards raw quotes and omits unavailable comparisons. The day comparison uses the previous available close. Week and month use the last close on or before the corresponding calendar date. A run before 6 p.m. New York time excludes the current session.
+
+To check just this collector locally with an optional key from `.env`, without writing to Supabase, run
+
+```sh
+python -c 'from dotenv import load_dotenv; load_dotenv(); from src.market_map import collect_market_map; print(collect_market_map())'
+```
 
 ## Prerequisites
 
@@ -106,6 +121,7 @@ For the automated workflow to function, you must configure the following secrets
 - `LLM_BASE_URL`
 - `LLM_MODEL`
 - `PRODUCT_HUNT_TOKEN` (optional)
+- `EULERPOOL_API_KEY` (optional, see Markets and economy)
 - `SUPABASE_URL`
 - `SUPABASE_KEY`
 
