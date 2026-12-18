@@ -36,6 +36,20 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         self.assertIn('"has_market_deep_dive": false', combined)
         self.assertIn('"snapshot_created_at": "2026-11-25T14:31:00Z"', combined)
 
+    def test_market_map_survives_publication_alongside_news_and_predictions(self):
+        market = {"macro": {"cpi": {"value": 3.7, "date": "2026-11-01"}}}
+        markets = [{"question": "Example market"}]
+        publisher.TechPulseFetcher.return_value.fetch_all.return_value.update(
+            market_map=market, predictions=markets,
+        )
+        with patch.object(publisher, "save_data_to_supabase", return_value="2026-12-18T14:31:00Z") as save:
+            publisher.main()
+        save.assert_called_once_with({
+            "news_word_cloud": {"hot_topics": [{"topic": "Example"}]},
+            "market_map": market,
+            "prediction_markets": markets,
+        })
+
     def test_ranked_launch_metadata_reaches_snapshot_without_chart_output(self):
         launches = [{
             "title": "Example", "url": "https://www.producthunt.com/posts/example",

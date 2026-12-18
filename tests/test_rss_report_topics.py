@@ -28,10 +28,11 @@ class RssReportTopicsTests(unittest.TestCase):
     def process(self, proposals):
         with (
             patch.object(llm_client, "api_key", "offline-test"),
-            patch.object(llm_client, "chat_json", side_effect=[{"keywords": []}, proposals]) as chat,
+            patch.object(llm_client, "chat_json", return_value=proposals) as chat,
         ):
             result = DataProcessor().process_rss_feeds_for_wordcloud(self.articles)
-        self.assertEqual(chat.call_count, 2)
+        chat.assert_called_once()
+        self.assertEqual(result["keywords"], [])
         return result, json.loads(chat.call_args.kwargs["user_message"])
 
     def test_short_theme_can_draw_on_articles_outside_curated_headlines(self):

@@ -4,6 +4,7 @@ import feedparser
 from datetime import datetime
 from bs4 import BeautifulSoup
 import asyncio
+from src.market_map import collect_market_map
 from src.prediction_scan import collect_prediction_markets
 from src.product_hunt import collect_product_hunt, fetch_rss
 from typing import List, Dict, Optional
@@ -122,7 +123,7 @@ class TechPulseFetcher:
         logging.info(f"Fetched {len(all_articles)} articles from RSS feeds")
         return all_articles
 
-    def fetch_all(self) -> Dict[str, List[Dict]]:
+    def fetch_all(self) -> Dict[str, List[Dict] | dict]:
         logging.info("Starting Tech Pulse data collection...")
         results = {
             'product_hunt': self.fetch_product_hunt(),
@@ -132,4 +133,9 @@ class TechPulseFetcher:
         }
         total_items = sum(len(v) for v in results.values())
         logging.info(f"Collection complete! Total items: {total_items}")
+        try:
+            if market_map := collect_market_map():
+                results["market_map"] = market_map
+        except Exception as exc:
+            logging.warning("Market map unavailable (%s)", type(exc).__name__)
         return results

@@ -88,6 +88,8 @@ def run_pulse(diagnostics):
     with diagnostics.stage("prepare"):
         processor = DataProcessor()
         processed_data = {}
+        if fetched_data.get("market_map"):
+            processed_data["market_map"] = fetched_data["market_map"]
         if fetched_data.get('github_trending'):
             processed_data['github_language_distribution'] = processor.process_github_trending(fetched_data['github_trending'])
         if fetched_data.get('rss_articles'):
