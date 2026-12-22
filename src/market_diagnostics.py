@@ -41,6 +41,21 @@ class MarketDiagnostics:
         finally:
             self.record(name, details.pop("outcome", "ok"), elapsed_ms=round((monotonic() - started) * 1000), **details)
 
+    def last_reason(self):
+        return next((event["reason"] for event in reversed(self.events) if "reason" in event),
+                    "no_supported_story")
+
+    def record_publication(self, published, prior_days, window):
+        if not published and os.getenv("GITHUB_ACTIONS") == "true":
+            print("::warning title=Market Deep Dive missing::Pulse published without a deep dive "
+                  f"({self.last_reason()}). See the Market Deep Dive job summary.")
+        if prior_days is None:
+            self.record("coverage", "skipped", reason="history_incomplete")
+            return
+        count = sum(prior_days) + int(published)
+        self.record("coverage", "ok" if count / window >= 0.95 else "below_target",
+                    days_with_dive=count, snapshot_days=len(prior_days) + 1, window_days=window)
+
     def write_summary(self):
         path = os.getenv("GITHUB_STEP_SUMMARY")
         if not path:
@@ -48,12 +63,33 @@ class MarketDiagnostics:
         try:
             with open(path, "a", encoding="utf-8") as output:
                 output.write("## Market Deep Dive\n\n")
+                for event in self.events:
+                    if event["stage"] == "publish" and event["outcome"] == "published":
+                        if not event["has_market_deep_dive"]:
+                            output.write("**Warning — Pulse published without a Market Deep Dive.**\n\n")
+                    if event["stage"] == "coverage" and "days_with_dive" in event:
+                        count, days = event["days_with_dive"], event["window_days"]
+                        output.write(f"**{count}/{days} days with a deep dive ({count / days:.1%}, target 95%)**"
+                                     f" · {event['snapshot_days']} days with a Pulse snapshot.\n\n")
                 output.write("| Stage | Outcome | Reason | Time (ms) |\n| --- | --- | --- | ---: |\n")
                 for event in self.events:
                     stage = event["stage"]
+                    if "rank" in event:
+                        stage += f" #{event['rank']} {event['mode']}" if "mode" in event else f" #{event['rank']}"
                     if "attempt" in event:
                         stage += f" {event['attempt']}"
                     reason = event.get("reason", event.get("error_type", ""))
+                    if "source_status" in event:
+                        reason = ", ".join(
+                            f"{'web' if name == 'grounding' else name} {state} ({event['results_by_source'][name]})"
+                            for name, state in event["source_status"].items()
+                        )
+                    if "independent_publishers" in event:
+                        reason = f"{reason} ({event['independent_publishers']} independent publishers)".strip()
+                    if "validation_errors" in event:
+                        reason = " / ".join(event["validation_errors"])
+                    if "citations" in event:
+                        reason = event["citations"]
                     elapsed = event.get("elapsed_ms", "")
                     output.write(f"| {stage} | {event['outcome']} | {reason} | {elapsed} |\n")
                 output.write("\nSearch the job log for `market_deep_dive` for the full structured events.\n")

@@ -10,11 +10,13 @@ from openai import APITimeoutError
 from src.llm_client import InvalidLLMResponse, LLMClient
 from src.market_deep_dive import BriefValidationError, generate_market_deep_dive, normalize_brief
 from src.market_diagnostics import MarketDiagnostics
+from src.market_research import collect_evidence
 
 
 ASSIGNMENT = {
     "story_id": 1,
     "search_query": "cloud platform terms",
+    "broader_query": "cloud platform",
     "research_question": "How could the new terms change competition?",
 }
 STORIES = [{
@@ -22,8 +24,14 @@ STORIES = [{
     "summary": "The new terms change what customers pay.",
     "sources": [{"url": "https://example.com/story", "title": "Coverage", "source": "Example"}],
 }]
-RESEARCH = [{"source": "hackernews", "url": "https://example.org/research", "title": "Discussion"}]
-EVIDENCE = [{"id": "s1", "kind": "original"}, {"id": "s2", "kind": "research"}]
+RESEARCH = [{"source": "grounding", "url": "https://www.ftc.gov/case", "title": "Case filing",
+             "summary": "New contract terms become effective at renewal."}]
+STATUS = {"hackernews": "no-results", "reddit": "unreachable", "grounding": "ok"}
+EVIDENCE = collect_evidence(STORIES, [1], RESEARCH, [])
+TWO_OUTLETS = [{**STORIES[0], "sources": [
+    {"url": "https://techcrunch.com/cloud/", "title": "Cloud platform changes terms", "source": "TechCrunch"},
+    {"url": "https://www.theverge.com/new-terms", "title": "New contract terms", "source": "The Verge"},
+]}]
 
 
 def valid_draft():
@@ -62,18 +70,31 @@ class DraftValidationTests(unittest.TestCase):
         ):
             self.assertIn(reason, str(error.exception))
 
-    def test_rejects_brief_without_research_citation(self):
+    def test_rejects_brief_citing_only_one_publisher(self):
         draft = valid_draft()
         draft["signals"][1]["source_ids"] = ["s1"]
         draft["outlook"][2]["source_ids"] = ["s1"]
-        with self.assertRaisesRegex(BriefValidationError, "cite at least one research source"):
+        with self.assertRaisesRegex(BriefValidationError, "two independent publishers"):
             normalize_brief(draft, EVIDENCE)
+
+    def test_unknown_id_is_rejected_even_alongside_a_valid_citation(self):
+        draft = valid_draft()
+        draft["summary_source_ids"].append("s99")
+        with self.assertRaisesRegex(BriefValidationError, "summary_source_ids contains an unknown source ID"):
+            normalize_brief(draft, EVIDENCE)
+
+    def test_summary_cannot_be_supported_only_by_related_news(self):
+        evidence = collect_evidence(STORIES + TWO_OUTLETS, [1, 2], [], [])
+        draft = valid_draft()
+        draft["summary_source_ids"] = ["s2"]
+        with self.assertRaisesRegex(BriefValidationError, "summary_source_ids must cite original coverage"):
+            normalize_brief(draft, evidence)
 
 
 class DraftRepairTests(unittest.TestCase):
     def setUp(self):
         self.chat = self.enterContext(patch("src.market_deep_dive.llm_client.chat_json"))
-        self.research = self.enterContext(patch("src.market_deep_dive.research_story", return_value=RESEARCH))
+        self.research = self.enterContext(patch("src.market_deep_dive.research_story", return_value=(RESEARCH, STATUS)))
 
     def generate(self):
         return generate_market_deep_dive(STORIES, [], Path(__file__), [])
@@ -127,7 +148,7 @@ class DraftRepairTests(unittest.TestCase):
 
     def test_retry_timeout_omits_deep_dive(self):
         timeout = APITimeoutError(Request("POST", "https://example.org"))
-        for first in (timeout, {"skip": True}):
+        for first in (timeout, {"signals": []}):
             with self.subTest(first=first):
                 self.chat.reset_mock()
                 self.chat.side_effect = [ASSIGNMENT, first, timeout]
@@ -161,23 +182,24 @@ class DraftRepairTests(unittest.TestCase):
     def test_second_failure_keeps_regular_brief(self):
         draft = valid_draft()
         draft["summary"] = "x" * 301
-        self.chat.side_effect = [ASSIGNMENT, {"skip": True}, draft]
+        self.chat.side_effect = [ASSIGNMENT, {"signals": []}, draft]
         with self.assertLogs(level="WARNING") as logs:
             self.assertIsNone(self.generate())
         self.assertEqual(self.chat.call_count, 3)
         self.assertIn('"attempt": 1', logs.output[0])
-        self.assertIn("draft returned skip=true", logs.output[0])
+        self.assertIn("signals requires at least two", logs.output[0])
         self.assertIn('"attempt": 2', logs.output[1])
         self.assertIn("summary exceeds 300 characters (301)", logs.output[1])
 
     def test_missing_research_skips_drafting(self):
         self.chat.side_effect = [ASSIGNMENT]
-        self.research.return_value = []
+        self.research.return_value = ([], STATUS)
         with self.assertLogs(level="INFO") as logs:
             self.assertIsNone(self.generate())
         self.chat.assert_called_once()
         self.assertIn('"reason": "insufficient_evidence"', logs.output[-1])
-        self.assertIn('"missing_kinds": ["research"]', logs.output[-1])
+        self.assertIn('"independent_publishers": 1', logs.output[-1])
+        self.assertEqual([c.args[1] for c in self.research.call_args_list], ["cloud platform terms", "cloud platform"])
 
     def test_no_qualifying_story_and_invalid_assignment_are_distinct(self):
         for assignment, outcome, reason in (
@@ -195,8 +217,103 @@ class DraftRepairTests(unittest.TestCase):
     def test_research_failure_logs_exit_code_without_command_or_output(self):
         self.chat.side_effect = [ASSIGNMENT]
         self.research.side_effect = subprocess.CalledProcessError(2, ["private-query"], stderr="private-stderr")
-        with self.assertLogs(level="WARNING") as logs, self.assertRaises(subprocess.CalledProcessError):
-            self.generate()
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertIsNone(self.generate())
         self.assertIn('"stage": "research", "outcome": "failed"', logs.output[-1])
         self.assertIn('"exit_code": 2', logs.output[-1])
         self.assertNotIn("private-", logs.output[-1])
+
+    def test_two_originals_are_enough_even_on_a_provider_outage(self):
+        for script, failure in (
+            (Path(__file__), None),
+            (Path(__file__), subprocess.TimeoutExpired(["test"], 90)),
+            (None, None),
+        ):
+            with self.subTest(script=script, failure=failure):
+                self.chat.side_effect = [{"candidates": [ASSIGNMENT]}, valid_draft()]
+                self.research.reset_mock()
+                self.research.return_value = ([], STATUS)
+                self.research.side_effect = failure
+                diagnostics = MarketDiagnostics()
+                brief = generate_market_deep_dive(TWO_OUTLETS, [], script, [], diagnostics=diagnostics)
+                self.assertEqual([row["kind"] for row in brief["sources"]], ["original", "original"])
+                self.assertEqual(diagnostics.events[-1]["citations"], "originals_only")
+                self.assertEqual(self.research.call_count, int(bool(script)))
+                for row in brief["sources"]:
+                    self.assertEqual(set(row), {"id", "publisher", "url", "title", "kind", "published_at"})
+
+    def test_broader_search_merges_and_deduplicates_prior_evidence(self):
+        post = {"source": "reddit", "url": "https://reddit.com/r/cloud/post",
+                "summary": "One buyer is concerned.", "title": "Contract discussion"}
+        self.research.side_effect = [([post], STATUS), ([post, *RESEARCH], STATUS)]
+        draft = valid_draft()
+        draft["signals"][1]["source_ids"] = ["s3"]
+        self.chat.side_effect = [ASSIGNMENT, draft]
+        brief = self.generate()
+        evidence = json.loads(self.chat.call_args.args[1])["evidence"]
+        self.assertEqual([row["role"] for row in evidence], ["coverage", "community", "coverage"])
+        self.assertEqual(len(brief["sources"]), 3)
+        self.assertEqual(self.research.call_count, 2)
+
+    def test_editorial_skip_only_redrafts_with_new_evidence(self):
+        for added in ([], [{"source": "grounding", "title": "Market update", "url": "https://reuters.com/news",
+                            "summary": "The company changed its fees."}]):
+            with self.subTest(added=bool(added)):
+                self.research.side_effect = [(RESEARCH, STATUS), (added, STATUS)]
+                self.chat.reset_mock()
+                self.chat.side_effect = [ASSIGNMENT, {"skip": True}, valid_draft()]
+                brief = self.generate()
+                self.assertEqual(bool(brief), bool(added))
+                self.assertEqual(self.chat.call_count, 3 if added else 2)
+                self.assertNotIn("previous_draft", json.loads(self.chat.call_args.args[1]))
+
+    def test_ranked_fallback_skips_invalid_choices_and_stops_at_first_valid_brief(self):
+        choices = [{"story_id": True}, ASSIGNMENT, ASSIGNMENT,
+                   {**ASSIGNMENT, "story_id": 2, "search_query": "mobile platforms"},
+                   {**ASSIGNMENT, "story_id": 3, "search_query": "online games"}]
+        self.chat.side_effect = [{"candidates": choices}, valid_draft()]
+        self.research.side_effect = [([], STATUS), ([], STATUS), (RESEARCH, STATUS)]
+        diagnostics = MarketDiagnostics()
+        brief = generate_market_deep_dive(STORIES * 3, [], Path(__file__), [], diagnostics=diagnostics)
+        self.assertIsNotNone(brief)
+        self.assertEqual(diagnostics.events[0]["ranked_ids"], [1, 2, 3])
+        self.assertEqual(diagnostics.events[-1]["rank"], 2)
+        self.assertEqual(self.research.call_count, 3)
+        self.assertEqual(json.loads(self.chat.call_args.args[1])["story"]["id"], 2)
+
+    def test_second_draft_rejection_tries_next_story_with_clean_input(self):
+        choices = [ASSIGNMENT, {**ASSIGNMENT, "story_id": 2, "search_query": "mobile platforms"}]
+        self.chat.side_effect = [{"candidates": choices}, {}, {}, valid_draft()]
+        brief = generate_market_deep_dive(STORIES * 2, [], Path(__file__), [])
+        self.assertIsNotNone(brief)
+        payload = json.loads(self.chat.call_args.args[1])
+        self.assertEqual(payload["story"]["id"], 2)
+        self.assertNotIn("previous_draft", payload)
+        self.assertEqual(self.chat.call_args.kwargs["timeout"], 60)
+
+    def test_budget_stops_fallbacks_and_limits_subprocess(self):
+        self.chat.side_effect = [ASSIGNMENT]
+        diagnostics = MarketDiagnostics()
+        with patch("src.market_deep_dive.monotonic", side_effect=[0, 280, 280, 361]):
+            self.assertIsNone(generate_market_deep_dive(STORIES, [], Path(__file__), [], diagnostics=diagnostics))
+        self.assertEqual(self.research.call_args.kwargs["timeout"], 20)
+        self.assertEqual(diagnostics.events[-1]["reason"], "budget_exhausted")
+        self.chat.assert_called_once()
+
+    def test_low_budget_reserves_time_for_originals(self):
+        self.chat.side_effect = [ASSIGNMENT, valid_draft()]
+        with patch("src.market_deep_dive.monotonic", side_effect=[0, 320, 320, 321]):
+            self.assertIsNotNone(generate_market_deep_dive(TWO_OUTLETS, [], Path(__file__), []))
+        self.research.assert_not_called()
+        self.assertEqual(self.chat.call_args.kwargs["timeout"], 39)
+
+    def test_sparse_candidates_stop_after_three_without_forcing_a_draft(self):
+        choices = [{**ASSIGNMENT, "story_id": i, "search_query": f"cloud provider {i}"} for i in range(1, 5)]
+        self.chat.side_effect = [{"candidates": choices}]
+        self.research.return_value = ([], STATUS)
+        diagnostics = MarketDiagnostics()
+        self.assertIsNone(generate_market_deep_dive(STORIES * 4, [], Path(__file__), [], diagnostics=diagnostics))
+        self.assertEqual(self.research.call_count, 6)
+        self.chat.assert_called_once()
+        self.assertEqual(diagnostics.events[-1]["rank"], 3)
+        self.assertEqual(diagnostics.last_reason(), "insufficient_evidence")

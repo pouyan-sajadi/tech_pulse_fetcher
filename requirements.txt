@@ -7,3 +7,4 @@ matplotlib
 supabase
 httpx>=0.28,<1
 mcp==2.3.0
+tldextract==5.4.0
