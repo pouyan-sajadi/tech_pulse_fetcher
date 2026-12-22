@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -13,13 +14,19 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         self.summary = Path(self.enterContext(TemporaryDirectory())) / "summary.md"
         self.enterContext(patch.dict(os.environ, {
             "GITHUB_RUN_ID": "321",
+            "GITHUB_ACTIONS": "true",
             "GITHUB_STEP_SUMMARY": str(self.summary),
             "LAST30DAYS_CHECKOUT_OUTCOME": "failure",
         }, clear=True))
+        self.enterContext(patch.object(publisher, "SUPABASE_URL", None))
+        self.enterContext(patch.object(publisher, "SUPABASE_KEY", None))
+        self.output = self.enterContext(patch("builtins.print"))
+        self.chat = self.enterContext(patch("src.market_deep_dive.llm_client.chat_json",
+                                            return_value={"candidates": []}))
         fetcher = self.enterContext(patch.object(publisher, "TechPulseFetcher"))
         fetcher.return_value.fetch_all.return_value = {"rss_articles": [{}]}
         processor = self.enterContext(patch.object(publisher, "DataProcessor"))
-        processor.return_value.process_rss_feeds_for_wordcloud.return_value = {"hot_topics": [{"topic": "Example"}]}
+        processor.return_value.process_rss_feeds_for_wordcloud.return_value = {"hot_topics": [{"topic": "Example", "summary": "News"}]}
         self.enterContext(patch.object(publisher.os, "makedirs"))
         self.enterContext(patch.object(publisher, "open", mock_open(), create=True))
 
@@ -27,8 +34,12 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         with patch.object(publisher, "save_data_to_supabase", return_value="2026-11-25T14:31:00Z") as save, self.assertLogs(level="INFO") as logs:
             publisher.main()
 
-        save.assert_called_once_with({"news_word_cloud": {"hot_topics": [{"topic": "Example"}]}})
-        self.assertIn('| deep_dive | fallback | research_script_unconfigured |', self.summary.read_text())
+        save.assert_called_once_with({"news_word_cloud": {"hot_topics": [{"topic": "Example", "summary": "News"}]}})
+        self.chat.assert_called_once()
+        self.assertIn('| setup | fallback | research_script_missing |', self.summary.read_text())
+        self.assertIn('| deep_dive | omitted | no_qualifying_story |', self.summary.read_text())
+        self.assertIn("::warning title=Market Deep Dive missing::", self.output.call_args.args[0])
+        self.assertIn("Warning — Pulse published without", self.summary.read_text())
         self.assertIn('| publish | published |', self.summary.read_text())
         combined = "\n".join(logs.output)
         self.assertIn('"run_id": "321"', combined)
@@ -45,7 +56,7 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         with patch.object(publisher, "save_data_to_supabase", return_value="2026-12-18T14:31:00Z") as save:
             publisher.main()
         save.assert_called_once_with({
-            "news_word_cloud": {"hot_topics": [{"topic": "Example"}]},
+            "news_word_cloud": {"hot_topics": [{"topic": "Example", "summary": "News"}]},
             "market_map": market,
             "prediction_markets": markets,
         })
@@ -119,7 +130,7 @@ class PublisherDiagnosticsTests(unittest.TestCase):
         deep_dive = {"headline": "Example market story"}
         with (
             patch.object(publisher, "datetime") as clock,
-            patch.object(publisher, "recent_market_briefs", return_value=[]),
+            patch.object(publisher, "recent_market_history", return_value=([], [True] * 28 + [False])),
             patch.object(publisher, "generate_market_deep_dive", return_value=deep_dive) as generate,
             patch.object(publisher, "save_data_to_supabase", return_value=overnight.isoformat()) as save,
             patch.dict(os.environ, {
@@ -133,7 +144,67 @@ class PublisherDiagnosticsTests(unittest.TestCase):
 
         generate.assert_called_once()
         save.assert_called_once_with({
-            "news_word_cloud": {"hot_topics": [{"topic": "Example"}]},
+            "news_word_cloud": {"hot_topics": [{"topic": "Example", "summary": "News"}]},
             "market_deep_dive": deep_dive,
         })
         self.assertIn("| publish | published |", self.summary.read_text())
+        self.output.assert_not_called()
+        self.assertIn("29/30 days with a deep dive (96.7%, target 95%)", self.summary.read_text())
+
+    def test_history_counts_latest_snapshot_per_toronto_day_and_limits_editor_to_one_week(self):
+        now = datetime.fromisoformat("2026-12-22T10:00:00-05:00")
+        lead = {"market_deep_dive": {"headline": "Trade rules"}}
+        rows = [
+            {"created_at": "2026-12-22T02:00:00Z", "pulse_data": {"news_word_cloud": {"hot_topics": [{"topic": "New"}]}}},
+            {"created_at": "2026-12-21T15:00:00Z", "pulse_data": lead},
+            {"created_at": "2026-12-20T14:30:00Z", "pulse_data": json.dumps(lead)},
+            {"created_at": "2026-12-03T14:30:00Z", "pulse_data": lead},
+        ]
+        with (
+            patch.object(publisher, "datetime", wraps=datetime) as clock,
+            patch.object(publisher, "SUPABASE_URL", "offline"),
+            patch.object(publisher, "SUPABASE_KEY", "offline"),
+            patch.object(publisher, "create_client") as create,
+        ):
+            clock.now.return_value = now
+            query = create.return_value.table.return_value.select.return_value
+            result = query.gte.return_value.lt.return_value.order.return_value.limit.return_value.execute.return_value
+            result.data = rows
+            briefs, days = publisher.recent_market_history()
+            self.assertEqual(days, [False, True, True])
+            self.assertEqual(briefs, [{"date": "2026-12-21", "headlines": ["New"]},
+                                      {"date": "2026-12-20", "headlines": ["Trade rules"]}])
+            query.gte.assert_called_once_with("created_at", "2026-11-23T00:00:00-05:00")
+            result.data = rows * 25
+            self.assertIsNone(publisher.recent_market_history()[1])
+
+    def test_summary_exposes_provider_state_and_fallback_without_private_content(self):
+        diagnostics = publisher.MarketDiagnostics()
+        diagnostics.record("research", "ok", rank=2, mode="broader",
+                           source_status={"grounding": "ok", "reddit": "rate-limited"},
+                           results_by_source={"grounding": 2, "reddit": 0})
+        diagnostics.record("draft", "rejected", rank=2, mode="broader", attempt=1,
+                           validation_errors=["brief must cite coverage from two independent publishers"])
+        diagnostics.record("draft", "ok", rank=2, mode="broader", attempt=2, citations="originals_only")
+        diagnostics.record_publication(True, [True] * 24 + [False] * 3, 30)
+        diagnostics.write_summary()
+        summary = self.summary.read_text()
+        self.assertIn("web ok (2), reddit rate-limited (0)", summary)
+        self.assertIn("two independent publishers", summary)
+        self.assertIn("draft #2 broader 2 | ok | originals_only", summary)
+        self.assertIn("25/30 days", summary)
+        self.assertIn("28 days with a Pulse", summary)
+        self.assertIn("below_target", summary)
+
+    def test_history_failure_does_not_suppress_generation_or_invent_coverage(self):
+        with (
+            patch.object(publisher, "recent_market_history", side_effect=RuntimeError("private")),
+            patch.object(publisher, "generate_market_deep_dive", return_value={"headline": "News"}) as generate,
+            patch.object(publisher, "save_data_to_supabase", return_value=None) as save,
+        ):
+            publisher.main()
+        generate.assert_called_once()
+        save.assert_called_once()
+        self.assertIn("history_incomplete", self.summary.read_text())
+        self.assertNotIn("private", self.summary.read_text())
+        self.assertNotIn("/30 days", self.summary.read_text())

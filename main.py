@@ -1,7 +1,8 @@
 import logging
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from src.tech_pulse_fetcher import TechPulseFetcher
 from src.data_processor import DataProcessor
 from src.market_deep_dive import generate_market_deep_dive
@@ -20,26 +21,34 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
-def recent_market_briefs():
+PULSE_ZONE = ZoneInfo("America/Toronto")
+COVERAGE_DAYS = 30
+
+
+def recent_market_history():
+    """Use each Toronto day's latest snapshot for both coverage and editorial history."""
     if not SUPABASE_URL or not SUPABASE_KEY:
-        return []
-    today = datetime.now(timezone.utc).date()
+        return [], None
+    today = datetime.now(PULSE_ZONE).date()
+    end = datetime.combine(today, time.min, tzinfo=PULSE_ZONE)
     supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
     response = (
         supabase.table("tech_pulses")
         .select("created_at,pulse_data")
-        .gte("created_at", f"{today - timedelta(days=7)}T00:00:00Z")
-        .lt("created_at", f"{today}T00:00:00Z")
+        .gte("created_at", (end - timedelta(days=COVERAGE_DAYS - 1)).isoformat())
+        .lt("created_at", end.isoformat())
         .order("created_at", desc=True)
-        .limit(25)
+        .limit(100)
         .execute()
     )
 
     by_day = {}
+    briefs = []
     for row in response.data:
-        day = row["created_at"][:10]
+        day = datetime.fromisoformat(row["created_at"]).astimezone(PULSE_ZONE).date()
         if day in by_day:
             continue
+        by_day[day] = False
         pulse = row.get("pulse_data")
         if isinstance(pulse, str):
             try:
@@ -48,18 +57,22 @@ def recent_market_briefs():
                 continue
         if not isinstance(pulse, dict):
             continue
+        lead = pulse.get("market_deep_dive")
+        by_day[day] = isinstance(lead, dict) and bool(lead.get("headline"))
+        if day < today - timedelta(days=7):
+            continue
         news = pulse.get("news_word_cloud") or {}
         topics = news.get("hot_topics", []) if isinstance(news, dict) else []
         headlines = [
             item["topic"][:160] for item in topics
             if isinstance(item, dict) and isinstance(item.get("topic"), str)
         ][:5] if isinstance(topics, list) else []
-        lead = pulse.get("market_deep_dive")
         if isinstance(lead, dict) and isinstance(lead.get("headline"), str):
             headlines.insert(0, lead["headline"][:160])
         if headlines:
-            by_day[day] = headlines
-    return [{"date": day, "headlines": headlines} for day, headlines in by_day.items()]
+            briefs.append({"date": day.isoformat(), "headlines": headlines})
+    # Don't turn a truncated history into a misleading coverage number.
+    return briefs, list(by_day.values()) if len(response.data) < 100 else None
 
 
 class MissingPublishConfiguration(RuntimeError):
@@ -106,18 +119,17 @@ def run_pulse(diagnostics):
     research_script = os.getenv("LAST30DAYS_SCRIPT")
     checkout = os.getenv("LAST30DAYS_CHECKOUT_OUTCOME") or "unknown"
     diagnostics.record("preflight", "ok", hot_topics=len(stories), research_checkout=checkout)
+    with diagnostics.stage("history") as event:
+        try:
+            briefs, coverage = recent_market_history()
+        except Exception as error:
+            briefs, coverage = [], None
+            event.update(outcome="fallback", reason="history_unavailable", error_type=type(error).__name__)
+        event.update(prior_days=len(briefs))
+
     if not stories:
         diagnostics.record("deep_dive", "skipped", reason="no_hot_topics")
-    elif not research_script:
-        diagnostics.record("deep_dive", "fallback", reason="research_script_unconfigured")
     else:
-        with diagnostics.stage("history") as event:
-            try:
-                briefs = recent_market_briefs()
-            except Exception as error:
-                briefs = []
-                event.update(outcome="fallback", reason="history_unavailable", error_type=type(error).__name__)
-            event.update(prior_days=len(briefs))
         try:
             deep_dive = generate_market_deep_dive(
                 stories, briefs, research_script, fetched_data["rss_articles"], diagnostics=diagnostics,
@@ -127,7 +139,9 @@ def run_pulse(diagnostics):
         else:
             if deep_dive:
                 processed_data["market_deep_dive"] = deep_dive
-            diagnostics.record("deep_dive", "generated" if deep_dive else "omitted")
+                diagnostics.record("deep_dive", "generated")
+            else:
+                diagnostics.record("deep_dive", "omitted", reason=diagnostics.last_reason())
 
     if processed_data:
         with diagnostics.stage("local_snapshot"):
@@ -145,6 +159,7 @@ def run_pulse(diagnostics):
         if isinstance(created_at, str):
             event.update(snapshot_created_at=created_at)
         event.update(outcome="published")
+    diagnostics.record_publication("market_deep_dive" in processed_data, coverage, COVERAGE_DAYS)
 
 
 def main():

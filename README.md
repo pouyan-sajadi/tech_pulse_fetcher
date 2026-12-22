@@ -75,7 +75,7 @@ To run the entire data fetching and processing pipeline manually, execute the `m
 python main.py
 ```
 
-This collects and processes the feeds, attempts the deep dive when Last30Days is configured, writes a JSON snapshot under `processed_data/`, and inserts the snapshot into the configured Supabase project. Use a development Supabase project for local publishing runs.
+This collects and processes the feeds, attempts a deep dive using available evidence, writes a JSON snapshot under `processed_data/`, and inserts the snapshot into the configured Supabase project. Use a development Supabase project for local publishing runs.
 
 Run the automated tests without publishing a snapshot.
 
@@ -89,13 +89,18 @@ The news curation step also proposes search phrases and questions for **Create a
 
 ### Daily Market Deep Dive
 
-Pulse asks the LLM to select one market story from today's news using the past week's briefs as context. It runs [Last30Days](https://github.com/mvanhorn/last30days-skill) over a 30-day window using public Hacker News and Reddit results. The LLM uses the original coverage and research to write a one-sentence takeaway, a short sequence of events, the business impact, and a conditional outlook for the next year and the next two to three years.
+Pulse uses the configured LLM and the past week's headlines to rank up to three distinct market developments. It publishes the first supported story, with a short takeaway, a sequence of events, business impact and a conditional one-year and two-to-three-year outlook.
 
-The snapshot stores this optional brief as `pulse_data.market_deep_dive`. The summary and each point have structured source IDs that resolve to article URLs in the brief's `sources` array. The [HeySignal frontend](https://github.com/pouyan-sajadi/signal-news-frontend) displays those IDs as inline article links. Pulse sets a 60-second timeout for the first draft. If the request times out or the draft fails validation, Pulse logs the reason and tries once more with a 120-second timeout and the same evidence. The regular brief publishes when research is unavailable or neither attempt produces a valid draft.
+1. Research the first candidate with [Last30Days v5.1.2](https://github.com/mvanhorn/last30days-skill/releases/tag/v5.1.2). Its 30-day search covers the public web (`grounding`), Hacker News and Reddit. GitHub Actions pins the [exact revision](.github/workflows/daily-pulse.yml). The subprocess has an empty home directory, no browser cookies, no persistence and no model or Supabase credentials.
+2. Require coverage from at least two independent publishers, both in the evidence and in the final citations. Two original outlets can be enough, including when research fails. [The research adapter](src/market_research.py) treats direct newsroom feeds, recognized reporting and research sites, and government sources as coverage. Other web results can supply context. Discussion is optional and cannot establish a fact. The adapter uses the bundled public suffix list to group subdomains, removes duplicate links, headlines and repeated long excerpts, and leaves relevance and factual support to the editor.
+3. Broaden the search once if evidence is thin. If the editor declines a story, try again only with changed evidence. A malformed draft gets one repair with the precise errors. A timeout gets one retry. Each story has at most two draft calls (60 and 120 seconds). Each search has at most 60 seconds. A shared six-minute budget limits further calls and reserves time for a draft.
+4. Move on if the candidate still fails. If none qualify, publish the regular dashboard without a deep dive. The optional `pulse_data.market_deep_dive` keeps the [frontend's inline citation format](https://github.com/pouyan-sajadi/signal-news-frontend/blob/main/client/src/types/marketDeepDive.ts). The summary must cite original coverage of the chosen story. Each point must cite a supplied source. Only cited links are published.
 
-GitHub Actions checks out the pinned Last30Days revision in [the daily workflow](.github/workflows/daily-pulse.yml) and sets `LAST30DAYS_SCRIPT`. To enable the deep dive locally, check out the same revision and set `LAST30DAYS_SCRIPT` to the absolute path to its `skills/last30days/scripts/last30days.py`. The public research sources use no extra API keys.
+To enable web and community research locally, check out the pinned revision and set `LAST30DAYS_SCRIPT` to the absolute path to its `skills/last30days/scripts/last30days.py`. The default keyless backend needs no new secret. Removing the variable limits research to the available news coverage.
 
-When the deep dive is missing, open that day’s Actions run and check **Market Deep Dive** in the job summary. Search the job log for `market_deep_dive` to see the run ID, stage timings, Last30Days checkout outcome and results by source, usable evidence counts, draft timeouts or validation failures, and whether Supabase acknowledged the snapshot. The structured events record counts, error codes, and validation rules. They omit credentials, article text, search queries, and model replies.
+**Monitoring.** GitHub Actions warns when a snapshot publishes without a dive. The **Market Deep Dive** job summary shows candidate rank, focused or broader search, provider status and ranked result counts, validation failures, and which attempt succeeded. Search the job log for `market_deep_dive` for structured events. They omit credentials, queries, article text and model responses.
+
+The 95% coverage target measures the last 30 Toronto calendar days including today. A day counts if its latest published snapshot has a deep dive headline. Missing days count against coverage. Reruns replace the day's result in the calculation. If the history query fails or reaches its row limit, the summary marks coverage unavailable. No extra table or metric write is required.
 
 If the run list has no entry for the day, check the schedule and the date of the latest dashboard snapshot. A published regular snapshot and a missing scheduled run are separate outcomes. If the publish step fails, resolve that error before rerunning. Use **Run workflow** to publish a fresh snapshot when a manual recovery is needed.
 
@@ -128,4 +133,4 @@ For the automated workflow to function, you must configure the following secrets
 - [tech_pulse_fetcher.py](src/tech_pulse_fetcher.py) collects GitHub Trending and RSS and calls the market and launch collectors.
 - [data_processor.py](src/data_processor.py) builds the dashboard data, curated headlines, and report topic themes.
 - [product_hunt.py](src/product_hunt.py) and [prediction_scan.py](src/prediction_scan.py) handle their respective feeds.
-- [market_deep_dive.py](src/market_deep_dive.py) selects and researches a story and validates the drafts. [market_diagnostics.py](src/market_diagnostics.py) records workflow events and writes the GitHub Actions summary.
+- [market_deep_dive.py](src/market_deep_dive.py) ranks stories and validates drafts. [market_research.py](src/market_research.py) runs Last30Days and checks the evidence. [market_diagnostics.py](src/market_diagnostics.py) records workflow events and writes the GitHub Actions summary.
