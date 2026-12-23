@@ -18,7 +18,7 @@ This repository runs HeySignal’s scheduled data pipeline. It collects tech cov
 
 The [market collector](src/market_map.py) runs once per snapshot. [BLS](https://www.bls.gov/developers/api_signature_v2.htm) provides annual CPI inflation from the same month's unadjusted index a year earlier and the seasonally adjusted unemployment rate. The [US Treasury](https://home.treasury.gov/treasury-daily-interest-rate-xml-feed) provides the 10-year yield. These three readings require no API key. Their observation dates are independent of market close dates.
 
-The frontend embeds TradingView's free delayed intraday ETF quotes independently of this daily job. The collector needs no market-data key or SerpApi requests and does not fetch equity prices.
+When at least three observations are available, each reading includes a `history` array of up to twelve dated values in chronological order, including the latest. Missing observations are omitted. These use the same BLS and Treasury responses as the headline values. The frontend fetches index and ETF quotes independently of this daily job.
 
 To check just this collector locally without writing to Supabase, run
 

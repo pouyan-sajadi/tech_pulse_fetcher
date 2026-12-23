@@ -41,6 +41,12 @@ def _reading(observations, previous_date=None):
     reading = {"date": latest.isoformat(), "value": observations[latest]}
     if previous_date in observations:
         reading.update(previous_date=previous_date.isoformat(), previous=observations[previous_date])
+    # Include the latest print in the trend so the browser can check its endpoint.
+    if len(observations) >= 3:
+        reading["history"] = [
+            {"date": day.isoformat(), "value": observations[day]}
+            for day in sorted(observations)[-12:]
+        ]
     return reading
 
 
@@ -78,7 +84,8 @@ def _bls(series_id, today):
 
 def _treasury(today):
     yields = {}
-    for year in {today.year, (today - 10 * DAY).year}:
+    start = today - 24 * DAY
+    for year in {today.year, start.year}:
         response = _get(TREASURY, params={
             "data": "daily_treasury_yield_curve", "field_tdr_date_value": year,
         })
@@ -87,7 +94,7 @@ def _treasury(today):
             if value is None:
                 continue
             day = date.fromisoformat(entry.findtext("{*}NEW_DATE")[:10])
-            if today - 10 * DAY <= day <= today:
+            if start <= day <= today:
                 yields[day] = value
     if not yields or (today - max(yields)).days > 5:
         return None
