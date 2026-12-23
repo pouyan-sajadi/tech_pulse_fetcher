@@ -6,6 +6,14 @@ from src import market_map as market
 
 
 class MarketMapTests(unittest.TestCase):
+    def test_trend_contains_the_latest_twelve_observations_in_order(self):
+        values = {date(2026, 1, i): i / 10 for i in range(16, 0, -1)}
+        result = market._reading(values, date(2026, 1, 15))
+        self.assertEqual(result["history"], [
+            {"date": f"2026-01-{i:02d}", "value": i / 10} for i in range(5, 17)
+        ])
+        self.assertEqual(result["previous"], 1.5)
+
     @patch.object(market, "_get")
     def test_cpi_compares_same_month_across_gaps_and_ignores_annual_average(self, get):
         rows = [
