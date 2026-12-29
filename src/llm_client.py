@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import NOT_GIVEN, OpenAI
 
 load_dotenv()
 
@@ -21,6 +21,7 @@ class LLMClient:
         self.api_key = os.getenv("LLM_API_KEY")
         self.base_url = os.getenv("LLM_BASE_URL")
         self.model = os.getenv("LLM_MODEL")
+        self.reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
         self._client = None
 
     def _get_client(self) -> OpenAI:
@@ -46,6 +47,7 @@ class LLMClient:
             client = client.with_options(timeout=timeout, max_retries=0)
         response = client.chat.completions.create(
             model=self.model,
+            reasoning_effort=self.reasoning_effort or NOT_GIVEN,
             messages=[
                 {"role": "system", "content": self._content(system_prompt)},
                 {"role": "user", "content": self._content(user_message)},
