@@ -60,12 +60,14 @@ python -c 'from src.market_map import collect_market_map; print(collect_market_m
     LLM_API_KEY="your_gateway_api_key"
     LLM_BASE_URL="https://your-provider.example/v1"
     LLM_MODEL="your-model-name"
+    # LLM_REASONING_EFFORT="medium" # Optional
     PRODUCT_HUNT_TOKEN="your_product_hunt_token" # Optional
     SUPABASE_URL="your_supabase_url"
     SUPABASE_KEY="your_supabase_key"
     ```
 
     The LLM client sends requests to the OpenAI-compatible gateway configured through the `LLM_*` variables.
+    Set `LLM_REASONING_EFFORT` to a level supported by the selected model and gateway (for example, `low`, `medium`, or `high`). It controls reasoning effort for all Pulse LLM calls. Leave it unset or blank to use the provider's default.
 
 ### Running the Workflow Manually
 
@@ -126,6 +128,8 @@ For the automated workflow to function, you must configure the following secrets
 - `PRODUCT_HUNT_TOKEN` (optional)
 - `SUPABASE_URL`
 - `SUPABASE_KEY`
+
+To configure the thinking level in GitHub Actions, add the optional repository variable `LLM_REASONING_EFFORT` under **Settings > Secrets and variables > Actions > Variables**. The next run reads the updated level.
 
 ## Project structure
 
